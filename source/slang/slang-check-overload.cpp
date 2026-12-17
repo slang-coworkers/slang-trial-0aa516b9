@@ -3280,6 +3280,63 @@ void SemanticsVisitor::AddOverloadCandidates(Expr* funcExpr, OverloadResolveCont
     }
 }
 
+// Adds the `static` member operators of the operand types as candidates for the operator call
+// `expr`, whose operator name `funcExpr` has already been looked up in the scopes around the call.
+//
+// Lexical lookup alone finds a member operator only from inside its own type. Consider:
+//
+//     extension<T : IAdd> Box<T>
+//     {
+//         static Box<T> operator+(Box<T> left, Box<T> right) { ... }
+//     }
+//
+//     Box<float> sum = left + right;
+//
+// Looking up `+` as a member of `Box<float>` applies the extension, whose constraint `float :
+// IAdd` holds, and finds the operator. Only `static` members can be called this way, because
+// an operator call passes every operand as an argument and none as `this`. A member that lexical
+// lookup already found is not added twice, which would make the call ambiguous.
+void SemanticsVisitor::addOperandTypeOperatorCandidates(
+    OperatorExpr* expr,
+    Expr* funcExpr,
+    OverloadResolveContext& context)
+{
+    HashSet<DeclRef<Decl>> candidateDeclRefs;
+    Name* operatorName = nullptr;
+    if (auto declRefExpr = as<DeclRefExpr>(funcExpr))
+    {
+        operatorName = declRefExpr->name;
+        candidateDeclRefs.add(declRefExpr->declRef);
+    }
+    else if (auto overloadedExpr = as<OverloadedExpr>(funcExpr))
+    {
+        operatorName = overloadedExpr->name;
+        for (auto item : overloadedExpr->lookupResult2)
+            candidateDeclRefs.add(item.declRef);
+    }
+    if (!operatorName)
+        return;
+
+    for (auto arg : expr->arguments)
+    {
+        auto members = lookUpMember(
+            m_astBuilder,
+            this,
+            operatorName,
+            arg->type.type,
+            context.sourceScope,
+            LookupMask::Default,
+            LookupOptions::NoDeref);
+        for (auto item : members)
+        {
+            if (!isEffectivelyStatic(maybeGetInner(item.declRef.getDecl())) ||
+                !candidateDeclRefs.add(item.declRef))
+                continue;
+            AddDeclRefOverloadCandidates(item, context, kConversionCost_None);
+        }
+    }
+}
+
 void SemanticsVisitor::AddHigherOrderOverloadCandidates(
     Expr* funcExpr,
     OverloadResolveContext& context,
@@ -3509,6 +3566,8 @@ Expr* SemanticsVisitor::ResolveInvoke(InvokeExpr* expr)
     if (!context.bestCandidate && !typeOverloadChecked)
     {
         AddOverloadCandidates(funcExpr, context);
+        if (auto operatorExpr = as<OperatorExpr>(expr))
+            addOperandTypeOperatorCandidates(operatorExpr, funcExpr, context);
     }
 
     tryResolveOverloadUsingLegacyGenericParameterCountFallback(context, expr->loc, getSink());

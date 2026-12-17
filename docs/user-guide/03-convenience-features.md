@@ -377,6 +377,29 @@ int test()
 
 Slang currently supports overloading the following operators: `+`, `-`, `*`, `/`, `%`, `&`, `|`, `<`, `>`, `<=`, `>=`, `==`, `!=`, unary `+`, unary `-`, `~`, and `!`. Please note that overloading the `&&` and `||` operators is not supported.
 
+An operator overload can also be a `static` member of one of its operand types, including a member of an `extension` whose constraints the operand type satisfies. Operator syntax passes every operand as an argument, never as `this`:
+
+```slang
+struct Pair<T> { T x; T y; }
+
+Pair<T> operator+<T : IArithmetic>(Pair<T> a, Pair<T> b)
+{
+    return { a.x + b.x, a.y + b.y };
+}
+
+extension<T : IArithmetic> Pair<T>
+{
+    static Pair<T> operator*(Pair<T> a, Pair<T> b)
+    {
+        return { a.x * b.x, a.y * b.y };
+    }
+}
+```
+
+A non-static member operator whose parameters cannot take all of its operands, such as `Pair<T> operator+(Pair<T> other)`, can never be called with operator syntax, so it is an error.
+
+Most operators whose operands are all builtin scalar, vector or matrix types, such as `float2 + float2`, perform the builtin operation without considering any declared overload, whether it is a free function or a member.
+
 In addition, you can overload operator `()` as a member method:
 
 ```slang
