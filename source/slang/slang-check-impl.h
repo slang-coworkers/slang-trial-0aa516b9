@@ -3955,6 +3955,11 @@ public:
 
     void AddOverloadCandidates(Expr* funcExpr, OverloadResolveContext& context);
 
+    void addOperandTypeOperatorCandidates(
+        OperatorExpr* expr,
+        Expr* funcExpr,
+        OverloadResolveContext& context);
+
     String getCallSignatureString(OverloadResolveContext& context);
 
     Expr* ResolveInvoke(InvokeExpr* expr);
