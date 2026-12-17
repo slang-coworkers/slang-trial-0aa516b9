@@ -4260,6 +4260,14 @@ err(
 )
 
 err(
+    "member-operator-cannot-take-operands",
+    39999,
+    "member 'operator~name:Name' can never be called with operator syntax",
+    span { loc = "decl:Decl", message = "operator syntax passes ~operandCount:Int operand(s) as argument(s), never as 'this', but this non-static member takes ~paramCount:Int parameter(s)" },
+    note { message = "declare 'operator~name' as a free function or a 'static' member, with every operand as a parameter", span { loc = "decl:Decl" } }
+)
+
+err(
     "not-enough-arguments",
     39999,
     "not enough arguments to call",

@@ -734,6 +734,7 @@ struct SemanticsDeclHeaderVisitor : public SemanticsDeclVisitorBase,
 
     void checkCallableDeclCommon(CallableDecl* decl);
     void maybeInferPrefixModifierForOperator(CallableDecl* decl);
+    void checkMemberOperatorArity(CallableDecl* decl);
     void checkPublicCallableOperandVisibility(CallableDecl* decl);
 
     void checkCallableConstraints(CallableDecl* decl);
@@ -16239,6 +16240,86 @@ void SemanticsDeclHeaderVisitor::maybeInferPrefixModifierForOperator(CallableDec
     addModifier(decl, prefixModifier);
 }
 
+// True if `name` names an operator overload such as `operator+` or `operator==`, as opposed to
+// the call operator `operator()` or an ordinary function. The parser (`ParseDeclName`) names an
+// `operator <op>` function by the operator's token text, and every overloadable operator token
+// other than `()` starts with one of these characters, which no identifier or
+// compiler-synthesized name (`$__syn_...`) does.
+static bool isOperatorOverloadName(Name* name)
+{
+    auto text = getText(name);
+    return text.getLength() && UnownedStringSlice("+-*/%!~<>=&|^,?").indexOf(text[0]) != -1;
+}
+
+// True if `decl` is the parser's copy of an interface method's default body, which
+// `parseInterfaceDefaultCallableAsExplicitGeneric` wraps in an `InterfaceDefaultImplDecl` beside
+// the requirement it was copied from.
+static bool isInterfaceDefaultImplCopy(Decl* decl)
+{
+    auto parent = decl->parentDecl;
+    while (auto genericDecl = as<GenericDecl>(parent))
+    {
+        if (as<InterfaceDefaultImplDecl>(genericDecl))
+            return true;
+        parent = genericDecl->parentDecl;
+    }
+    return false;
+}
+
+// Diagnoses a non-static member operator overload whose parameters cannot take the operands of
+// any operator call, so that operator syntax can never select it.
+//
+// Operator syntax passes every operand as an argument and never binds one to `this`: `a + b`
+// looks up `+` in the scopes around the call and among the `static` members of the operand
+// types, so a non-static member is found only from inside its own type, with the enclosing
+// method's `this` as its receiver. Consider:
+//
+//     extension<T : IAdd> Box<T>
+//     {
+//         Box<T> operator+(Box<T> other) { return { T.add(value, other.value) }; }
+//     }
+//
+//     Box<float> sum = left + right;   // two arguments; the member takes one
+//
+// Without this check the declaration is accepted and every use reports "no overload for '+'".
+// Members that do take all of their operands stay legal: `static` members are found wherever the
+// operands are used, and non-static ones from inside the type.
+void SemanticsDeclHeaderVisitor::checkMemberOperatorArity(CallableDecl* decl)
+{
+    auto funcDecl = as<FuncDecl>(decl);
+    if (!funcDecl || !isOperatorOverloadName(funcDecl->getName()))
+        return;
+    if (!getParentAggTypeDeclBase(funcDecl) || isEffectivelyStatic(funcDecl))
+        return;
+
+    // The requirement the copy was made from is checked instead, so report it only once.
+    if (isInterfaceDefaultImplCopy(funcDecl))
+        return;
+
+    const auto paramCounts = CountParameters(getParameters(m_astBuilder, makeDeclRef(funcDecl)));
+    auto canTake = [&](Count operandCount)
+    {
+        return operandCount >= paramCounts.required &&
+               (paramCounts.allowed == -1 || operandCount <= paramCounts.allowed);
+    };
+
+    // `c ? a : b` passes three operands and a prefix or postfix call passes one. Any other infix
+    // call passes two whatever the fixity modifiers (see `TryCheckOverloadCandidateFixity`), so a
+    // member marked `__prefix` or `__postfix` can also be selected by an infix call.
+    const bool isConditional = getText(funcDecl->getName()) == "?:";
+    const bool isUnary =
+        funcDecl->hasModifier<PrefixModifier>() || funcDecl->hasModifier<PostfixModifier>();
+    const Count operandCount = isConditional ? 3 : (isUnary ? 1 : 2);
+    if (canTake(operandCount) || (!isConditional && canTake(2)))
+        return;
+
+    getSink()->diagnose(Diagnostics::MemberOperatorCannotTakeOperands{
+        .name = funcDecl->getName(),
+        .operandCount = operandCount,
+        .paramCount = funcDecl->getParameters().getCount(),
+        .decl = funcDecl});
+}
+
 void SemanticsDeclHeaderVisitor::checkCallableDeclCommon(CallableDecl* decl)
 {
     for (auto paramDecl : decl->getParameters())
@@ -16247,6 +16328,7 @@ void SemanticsDeclHeaderVisitor::checkCallableDeclCommon(CallableDecl* decl)
     }
 
     maybeInferPrefixModifierForOperator(decl);
+    checkMemberOperatorArity(decl);
 
     // Check that no parameter without a default value follows a parameter with one.
     bool seenDefaultParam = false;
